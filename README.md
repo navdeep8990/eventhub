@@ -6,7 +6,7 @@ Users can browse events, reserve seats and cancel reservations.
 ## How to run the project
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/navdeep8990/eventhub.git
 cd eventhub
 python -m venv venv
 venv\Scripts\activate          # Windows  (macOS/Linux: source venv/bin/activate)
