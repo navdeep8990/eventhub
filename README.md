@@ -37,6 +37,8 @@ eventhub/
 │   ├── views.py          # EventViewSet, ReservationViewSet (+ cancel action)
 │   ├── urls.py           # DefaultRouter
 │   ├── middleware.py     # RequestLoggingMiddleware
+│   ├── exceptions.py     # JSON safety net for unexpected errors
+│   ├── tests.py          # validation and error-handling tests
 │   └── migrations/
 ├── db.sqlite3
 └── requirements.txt
@@ -53,7 +55,7 @@ eventhub/
 | GET | `/api/events/?venue=bangalore` | Filter events by venue (case-insensitive, partial match) |
 | POST | `/api/events/` | Create an event (`available_seats` cannot exceed `total_seats`) |
 | GET | `/api/events/{id}/` | Get one event, including `reservations_count` (confirmed reservations) |
-| PUT / PATCH | `/api/events/{id}/` | Update an event |
+| PUT / PATCH | `/api/events/{id}/` | Update an event. PATCH keeps the fields you leave out, and `total_seats` can't drop below the seats already reserved |
 | DELETE | `/api/events/{id}/` | Delete an event (and its reservations) |
 
 ### Reservations
@@ -64,8 +66,8 @@ eventhub/
 | GET | `/api/reservations/?event_id=1` | Filter reservations by event |
 | POST | `/api/reservations/` | Reserve seats. Checks the seat count (≥ 1), that the event is `upcoming` or `ongoing`, and that enough seats are free, then takes the seats off the event |
 | GET | `/api/reservations/{id}/` | Get one reservation |
-| PUT / PATCH | `/api/reservations/{id}/` | Update a reservation |
-| DELETE | `/api/reservations/{id}/` | Delete a reservation |
+| PUT / PATCH | `/api/reservations/{id}/` | Update a reservation. The event's seats are adjusted for the change, and a cancelled reservation can't be edited |
+| DELETE | `/api/reservations/{id}/` | Delete a reservation. A confirmed one gives its seats back to the event |
 | POST | `/api/reservations/{id}/cancel/` | Cancel a reservation and give its seats back to the event (400 if it is already cancelled) |
 
 ## Sample requests
@@ -99,6 +101,32 @@ eventhub/
 
 **Cancel:** `POST /api/reservations/1/cancel/` (no body). It returns the reservation with `"status": "cancelled"`.
 
+## Error handling
+
+Bad input always gets a JSON error with the right status code, never an HTML error page.
+
+| Status | When | Example body |
+|---|---|---|
+| **400** | Malformed JSON | `{"detail": "JSON parse error - ..."}` |
+| **400** | The body is not a JSON object (e.g. a list) | `{"non_field_errors": ["Invalid data. Expected a dictionary, but got list."]}` |
+| **400** | Required fields are missing (every one is listed) | `{"event": ["This field is required."], "seats_reserved": [...]}` |
+| **400** | A field has the wrong type or format: `seats_reserved: "abc"`, a bad email or date, or an unknown `status` | `{"attendee_email": ["Enter a valid email address."]}` |
+| **400** | `event` in the body is not an ID, or no event has that ID | `{"event": ["Invalid pk \"999\" - object does not exist."]}` |
+| **400** | `?event_id=` is not a positive integer | `{"event_id": ["event_id must be a positive integer."]}` |
+| **400** | `?status=` is not one of `upcoming`, `ongoing`, `completed`, `cancelled` | `{"status": ["Invalid status. Allowed values: ..."]}` |
+| **400** | Fewer than 1 seat, more seats than are free, or an event that isn't `upcoming` or `ongoing` | `{"non_field_errors": ["Only 1 seat(s) available."]}` |
+| **400** | `available_seats` > `total_seats`, or `total_seats` below the seats already reserved | `{"non_field_errors": ["total_seats cannot be less than the 3 seat(s) already reserved."]}` |
+| **400** | Cancelling twice, or editing a cancelled reservation | `{"error": "Already cancelled."}` |
+| **404** | No event or reservation with that ID in the URL (including `/abc/`) | `{"detail": "No Reservation matches the given query."}` |
+| **405** | A method the endpoint doesn't support | `{"detail": "Method \"PUT\" not allowed."}` |
+| **500** | Any unexpected error. It still returns JSON, and the full error is logged to the terminal (`events/exceptions.py`) | `{"error": "Internal server error."}` |
+
+Run the tests:
+
+```bash
+python manage.py test events
+```
+
 ## Postman screenshots
 
 All screenshots are in the [`screenshots/`](screenshots/) folder:
@@ -114,4 +142,5 @@ All screenshots are in the [`screenshots/`](screenshots/) folder:
 Because of this, the event's seat count can't drift away from its reservations, and no view or client has to remember to update both.
 Seat availability is checked in `validate()` before anything is written, so an overbooking attempt is rejected with a 400 and the database is left untouched.
 Cancelling is a status change (`cancelled`), not a delete, so the booking history is kept and `reservations_count` only counts confirmed reservations.
-In production with many people booking at once, I would wrap these writes in `transaction.atomic()` with `select_for_update()` on the event. That would stop two requests from taking the last seat at the same time.
+Every seat-changing write (create, update, cancel and delete) runs inside `transaction.atomic()` and locks the event row with `select_for_update()`. The seat check is repeated under that lock, so two requests can't both take the last seat, and two cancel requests can't both give the seats back.
+Editing a reservation first gives back its old seats and then takes the new ones. Deleting a confirmed reservation returns its seats. So `available_seats` always equals `total_seats` minus the seats held by confirmed reservations.
