@@ -129,10 +129,18 @@ MAILERS = {
     },
 }
 
+REST_FRAMEWORK = {
+    # Turn unexpected errors into JSON instead of an HTML error page.
+    'EXCEPTION_HANDLER': 'events.exceptions.api_exception_handler',
+}
+
 # Show RequestLoggingMiddleware output in the terminal
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
     'handlers': {'console': {'class': 'logging.StreamHandler'}},
-    'loggers': {'events.middleware': {'handlers': ['console'], 'level': 'INFO'}},
+    'loggers': {
+        'events.middleware': {'handlers': ['console'], 'level': 'INFO'},
+        'events.exceptions': {'handlers': ['console'], 'level': 'ERROR'},
+    },
 }
